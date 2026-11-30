@@ -1,17 +1,22 @@
 ---
+# chilingo v2 (FastAPI + React). Branch deploy of `v2` until
+# https://github.com/cympfh/chilingo/pull/1 merges; then set
+# git_version to main (or drop it).
+# DB and gTTS cache live in the named volume chilingo-data (/data, uid 1000).
+# On first start with an empty DB the app imports the v1 Dropbox wordbook.
 - hosts: deploy
   vars:
     repo: https://github.com/cympfh/chilingo
+    git_version: v2
     tag: chilingo
     full_command: >-
-      docker run -d -p 8094:8094 --restart=always --name={{ tag }}
-      {{ tag }}
-      streamlit run
-      --server.address 0.0.0.0
-      --server.port 8094
-      --server.baseUrlPath=/chilingo
-      main.py
+      docker run -d
+        -p 8094:8094
+        --restart=always
+        --name={{ tag }}
+        -v chilingo-data:/data
+        --env CHILINGO_TOKEN={{ chilingo.token }}
+        {{ tag }}
   roles:
   - docker_build
   - docker_deploy
-# docker run -d -p 8094:8094 --restart=always --name=chilingo chilingo streamlit run --server.address 0.0.0.0 --server.port 8094 --server.baseUrlPath=/chilingo main.py

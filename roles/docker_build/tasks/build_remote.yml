@@ -2,5 +2,6 @@
   git:
     repo: "{{ repo }}"
     dest: /home/ubuntu/git/{{ tag }}
+    version: "{{ git_version | default(omit) }}"
     update: yes
     force: no

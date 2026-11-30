@@ -10,3 +10,6 @@ eliza:
 
 mini_hsk5:
   xai_api_key: "{{ vault.mini_hsk5.xai_api_key }}"
+
+chilingo:
+  token: "{{ vault.chilingo.token }}"
