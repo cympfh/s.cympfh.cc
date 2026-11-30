@@ -1,13 +1,12 @@
 ---
-# chilingo v2 (FastAPI + React). Branch deploy of `v2` until
-# https://github.com/cympfh/chilingo/pull/1 merges; then set
-# git_version to main (or drop it).
+# chilingo v2 (FastAPI + React), deployed from main.
+# XAI_API_KEY enables the "AI で補完" button (POST /api/ai/fill).
 # DB and gTTS cache live in the named volume chilingo-data (/data, uid 1000).
 # On first start with an empty DB the app imports the v1 Dropbox wordbook.
 - hosts: deploy
   vars:
     repo: https://github.com/cympfh/chilingo
-    git_version: v2
+    git_version: main
     tag: chilingo
     full_command: >-
       docker run -d
@@ -16,6 +15,7 @@
         --name={{ tag }}
         -v chilingo-data:/data
         --env CHILINGO_TOKEN={{ chilingo.token }}
+        --env XAI_API_KEY={{ chilingo.xai_api_key }}
         {{ tag }}
   roles:
   - docker_build

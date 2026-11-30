@@ -60,7 +60,7 @@ nginx (`playbooks/nginx/files/nginx.conf`) が 80 で path を各ポートへ。
 | `search.yml` | cympfh-search | （nginx 側コメントアウト） | 8083 | cympfh/cympfh-search |
 | `book.yml` | booklog-database | `/book` | 8084 | cympfh/booklog-database |
 | `shields.yml` | shields | `/shields` | 8092 | cympfh/shields |
-| `chilingo.yml` | chilingo | `/chilingo/` | 8094 | cympfh/chilingo（branch `v2`） |
+| `chilingo.yml` | chilingo | `/chilingo/` | 8094 | cympfh/chilingo |
 | `video.yml` | video | `/video` | 8095 | cympfh/video |
 | `eliza.yml` | eliza | `/eliza` | 8096 | cympfh/eliza-agent-server |
 | `mini-hsk5.yml` | mini-hsk5 | `/mini-hsk5/` | 8097 | cympfh/mini-hsk-5 |
@@ -78,7 +78,7 @@ nginx に経路だけあって playbook が無いもの: `/anime` :8087, `/rss` 
 - `mini-hsk5`: `/home/ubuntu/mini-hsk5-data:/data`（`HSK5_DATA_DIR`）。`XAI_API_KEY`（`mini_hsk5.xai_api_key` ← vault）。起動はイメージ CMD
 - `video`: `YOUTUBE_API_KEY`（`youtube.api_key` ← vault）。`/home/ubuntu/firefox/cookie.txt` を同パスで `:ro` bind（yt-dlp）
 - `djtube`: `YOUTUBE_API_KEY`（`youtube.api_key` ← vault）。`/app/data` は名前付き volume `djtube-data`。起動はイメージ CMD（8098）
-- `chilingo`: v2（FastAPI + React）。`git_version: v2` でブランチを deploy（PR #1 のマージ後は main に）。`CHILINGO_TOKEN`（`chilingo.token` ← vault）。`/data` は名前付き volume `chilingo-data`（uid 1000）。起動はイメージ CMD。フロントは相対パス（vite base `./`）なので、nginx は prefix を外して proxy し、`/chilingo` は相対の 301 で `/chilingo/` へ
+- `chilingo`: v2（FastAPI + React）。`git_version: main`。`CHILINGO_TOKEN`（`chilingo.token` ← vault）。`XAI_API_KEY`（`chilingo.xai_api_key` ← `vault.mini_hsk5.xai_api_key` と同じキーを参照）。`/data` は名前付き volume `chilingo-data`（uid 1000）。起動はイメージ CMD。フロントは相対パス（vite base `./`）なので、nginx は prefix を外して proxy し、`/chilingo` は相対の 301 で `/chilingo/` へ
 - `scroll`: `~/scroll-out:/out`。`twitter.vimdot.twurl` を参照するが、`vars.yml` から twitter は削除済み。動かすなら vault 参照を戻す
 - `nginx`: `/etc/letsencrypt:/etc/letsencrypt:ro` と `/var/www/certbot:/var/www/certbot:ro`
 
@@ -86,7 +86,7 @@ nginx に経路だけあって playbook が無いもの: `/anime` :8087, `/rss` 
 
 - `vault.yml` は暗号化のまま扱う。decrypt 結果をファイルに残さない。commit しない
 - 秘密は `vars.yml` 経由で `{{ vault.* }}` を参照する。playbook に直書きしない
-- 現行の vault 参照: `vault.youtube.api_key`, `vault.eliza.*`, `vault.mini_hsk5.xai_api_key`, `vault.chilingo.token`
+- 現行の vault 参照: `vault.youtube.api_key`, `vault.eliza.*`, `vault.mini_hsk5.xai_api_key`（chilingo も参照）, `vault.chilingo.token`
 
 ## サービス追加
 
