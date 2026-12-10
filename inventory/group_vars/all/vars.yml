@@ -15,3 +15,6 @@ chilingo:
   token: "{{ vault.chilingo.token }}"
   # reuses mini_hsk5's xAI key
   xai_api_key: "{{ vault.mini_hsk5.xai_api_key }}"
+
+eliza_room:
+  token: "{{ vault.eliza_room.token }}"
