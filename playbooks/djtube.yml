@@ -10,8 +10,15 @@
         --restart=always
         --name={{ tag }}
         -v djtube-data:/app/data
+        -v djtube-audio:/audio-cache
         --env YOUTUBE_API_KEY={{ youtube.api_key }}
+        --env DJTUBE_AUDIO_CACHE_DIR=/audio-cache
         {{ tag }}
+  pre_tasks:
+  - name: ensure djtube-audio volume
+    command: docker volume create djtube-audio
+    register: djtube_audio_volume
+    changed_when: false
   roles:
   - docker_build
   - docker_deploy
