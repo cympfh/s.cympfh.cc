@@ -745,3 +745,51 @@ body {
   .puzzle-list { max-height: 220px; }
   .dojo-layout { grid-template-columns: 1fr; }
 }
+
+/* Chapter 3 animation demo */
+.ch3-modes { margin-bottom: 10px; }
+.ch3-transport {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ch3-step {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+  margin-left: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.ch3-msg { min-height: 3.2em; }
+.ch3-legend {
+  display: flex;
+  justify-content: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  font-size: 12px;
+  color: #374151;
+}
+.ch3-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.lg-line { display: inline-block; width: 22px; border-top: 3px dashed #e03131; }
+.lg-line.green { border-top-color: #2b8a3e; }
+.stone-drop {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: stone-drop 0.42s ease-out;
+}
+@keyframes stone-drop {
+  0% { transform: scale(0.25); opacity: 0.15; }
+  70% { transform: scale(1.12); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+.latest-ring { animation: latest-pulse 1s ease-in-out infinite; }
+@keyframes latest-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stone-drop, .latest-ring { animation: none; }
+}

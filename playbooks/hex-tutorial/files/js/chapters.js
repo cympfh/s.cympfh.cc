@@ -262,56 +262,367 @@ export const CHAPTERS = [
         '  <h3>脱出法：ラダーエスケープ ＆ ラダーブレイカー</h3>',
         '  <p>追いかけっこをそのまま続けると確実に負けます。解決策は<strong>「すぐ隣に這わず、1〜2マス先に飛び越えて受け止める石（ラダーエスケープ）を打つ」</strong>ことです。逆に相手がラダーから逃げようとしたら、その飛び先に先回りする<strong>ラダーブレイカー</strong>が必殺技になります。</p>',
         '</div>',
-        '<div class="demo-box">',
+        '<div class="demo-box ch3-demo">',
         '  <div class="demo-header">',
-        '    <span class="demo-badge">比較デモ</span>',
-        '    <strong>失敗（這い続ける）vs 成功（C6 に先回り）</strong>',
-        '    <div class="btn-group">',
-        '      <button class="btn btn-sm" id="ch3-bad">失敗手順を見る</button>',
-        '      <button class="btn btn-sm btn-primary" id="ch3-good">正解（脱出）を見る</button>',
-        '      <button class="btn btn-sm" id="ch3-reset">初期局面</button>',
-        '    </div>',
+        '    <span class="demo-badge">アニメーションデモ</span>',
+        '    <strong>ラダーで詰む流れ と C6 への脱出</strong>',
         '  </div>',
-        '  <p class="demo-desc" id="ch3-msg">赤は E1–E6 まで伸びましたが D7・E7 を青に塞がれました。ボタンを押して違いを見てみましょう。</p>',
+        '  <div class="ch3-modes btn-group" role="tablist" aria-label="デモの種類">',
+        '    <button class="btn btn-sm ch3-mode" data-mode="fail" id="ch3-mode-fail">失敗（ラダー）</button>',
+        '    <button class="btn btn-sm ch3-mode" data-mode="escape" id="ch3-mode-escape">正解（脱出）</button>',
+        '    <button class="btn btn-sm ch3-mode" data-mode="try" id="ch3-mode-try">自分で試す</button>',
+        '  </div>',
+        '  <div class="ch3-transport" id="ch3-transport">',
+        '    <button class="btn btn-sm" id="ch3-play">⏸ 一時停止</button>',
+        '    <button class="btn btn-sm" id="ch3-prev">◀ 1手戻る</button>',
+        '    <button class="btn btn-sm" id="ch3-next">1手進む ▶</button>',
+        '    <button class="btn btn-sm" id="ch3-restart">↺ 最初から</button>',
+        '    <span class="ch3-step" id="ch3-step">Step 0 / 6</span>',
+        '  </div>',
+        '  <div class="ch3-transport hidden" id="ch3-try-controls">',
+        '    <button class="btn btn-sm" id="ch3-try-reset">↺ 最初から</button>',
+        '    <span class="ch3-step">あなたは青番です</span>',
+        '  </div>',
+        '  <p class="demo-desc ch3-msg" id="ch3-msg" aria-live="polite"></p>',
         '  <div class="mini-board-wrap" id="ch3-board"></div>',
+        '  <div class="ch3-legend" id="ch3-legend"></div>',
         '</div>',
       ].join('\n');
 
       const boardEl = container.querySelector('#ch3-board');
       const msgEl = container.querySelector('#ch3-msg');
+      const stepEl = container.querySelector('#ch3-step');
+      const playBtn = container.querySelector('#ch3-play');
+      const prevBtn = container.querySelector('#ch3-prev');
+      const nextBtn = container.querySelector('#ch3-next');
+      const transport = container.querySelector('#ch3-transport');
+      const tryControls = container.querySelector('#ch3-try-controls');
+      const legendEl = container.querySelector('#ch3-legend');
+
+      // Coordinates (7x7): E1..E6 = (0..5, 4), D7=(6,3), E7=(6,4), F6=(5,5)
+      // D6=(5,3) C7=(6,2) C6=(5,2) B7=(6,1) B6=(5,1) A7=(6,0) D5=(4,3) E5=(4,4)
+      const BRIDGE = [[4, 3], [5, 3]]; // D5, D6 : carriers of C6 <-> E5
+      const EDGE = [[6, 1], [6, 2]];   // B7, C7 : carriers of C6 <-> bottom edge
+      const same = (a, b) => a[0] === b[0] && a[1] === b[1];
+      const inList = (list, r, c) => list.some(p => p[0] === r && p[1] === c);
+
+      const FAIL = [
+        { moves: [], text: '初期局面：赤は E1–E6 と下へ伸びましたが、真下の D7・E7 を青にふさがれ、右の F6 にも青がいます。赤の番です。' },
+        { moves: [[5, 3, RED]], text: '1手目 赤 D6：赤はすぐ左へ1マス逃げました。' },
+        { moves: [[5, 3, RED], [6, 2, BLUE]], text: '2手目 青 C7：青が先回りして、赤の進む先の下をふさぎます。' },
+        { moves: [[5, 3, RED], [6, 2, BLUE], [5, 2, RED]], text: '3手目 赤 C6：赤はさらに左へ1マス逃げます。' },
+        { moves: [[5, 3, RED], [6, 2, BLUE], [5, 2, RED], [6, 1, BLUE]], text: '4手目 青 B7：青がまた先回りして下をふさぎます。' },
+        { moves: [[5, 3, RED], [6, 2, BLUE], [5, 2, RED], [6, 1, BLUE], [5, 1, RED]], text: '5手目 赤 B6：赤は左へ逃げ続けますが、追いかけっこは青が先に動けています。' },
+        { moves: [[5, 3, RED], [6, 2, BLUE], [5, 2, RED], [6, 1, BLUE], [5, 1, RED], [6, 0, BLUE]], text: '6手目 青 A7：左端の隅まで追い詰められました。赤が A6 に出ても下は A7 の青でふさがれていて、ラダーの負けです。' },
+      ];
+
+      const ESC = [
+        { moves: [], show: '', text: '初期局面：失敗モードと同じ形です。赤はすぐ左の D6 ではなく、1マス飛ばした C6 に注目してください。' },
+        { moves: [[5, 2, RED]], show: 'both', text: '1手目 赤 C6（ラダーエスケープ）！E5 とは D5・D6 の2-bridge（赤い点線）、下端とは B7・C7 の2段目連絡（緑の点線）が同時にできました。' },
+        { moves: [[5, 2, RED], [5, 3, BLUE]], show: 'both', text: '変化A・2手目 青 D6：青が E5 とのブリッジの片方を切りにきました。' },
+        { moves: [[5, 2, RED], [5, 3, BLUE], [4, 3, RED]], show: 'edge', text: '変化A・3手目 赤 D5：もう片方を埋めて E5 とつながりました。下端へは B7・C7 のどちらからでも出られます。' },
+        { moves: [[5, 2, RED], [6, 2, BLUE]], show: 'both', text: '変化B：C6 を打った直後に戻します。今度は青が下端側の C7 をふさぎました。' },
+        { moves: [[5, 2, RED], [6, 2, BLUE], [6, 1, RED]], show: 'bridge', chain: true, text: '変化B・5手目 赤 B7：もう片方から下端に届きました。E5 とのブリッジ（D5・D6）も残っているので、上端から下端までの道（黄色）が確定しています。' },
+      ];
+
+      let mode = 'fail';
+      let step = 0;
+      let playing = false;
+      let timer = null;
+      let replyTimer = null;
+      let disposed = false;
+
+      // try-out state
+      let tryBoard = null;
+      let tryLast = null;
+      let tryDone = false;
+      let tryWaiting = false;
+      let pendingReply = null;
+
+      function clearTimers() {
+        pendingReply = null;
+        if (timer !== null) { clearTimeout(timer); timer = null; }
+        if (replyTimer !== null) { clearTimeout(replyTimer); replyTimer = null; }
+      }
+
+      function frames() { return mode === 'fail' ? FAIL : ESC; }
+      function delay() { return mode === 'fail' ? 800 : 900; }
+
       function makeBase() {
         const b = new HexBoard(7);
         for (let r = 0; r <= 5; r++) b.set(r, 4, RED);
         b.set(6, 4, BLUE); b.set(6, 3, BLUE); b.set(5, 5, BLUE);
         return b;
       }
-      function showInit() {
-        const b = makeBase();
-        msgEl.textContent = '赤は E1–E6 まで伸びましたが D7・E7 を青に塞がれました。ボタンを押して違いを見てみましょう。';
-        renderHexBoard(boardEl, b, { interactive: false });
+
+      // Virtual winning chain for variation B: top -> E5 =(bridge via D5/D6)= C6 -> B7 -> bottom.
+      // Uses an empty carrier as a stand-in only for drawing the guaranteed path.
+      function guaranteedChain(b) {
+        const t = b.clone();
+        const carrier = BRIDGE.find(([r, c]) => t.isEmpty(r, c));
+        if (carrier) t.set(carrier[0], carrier[1], RED);
+        return t.getWinningPath(RED).filter(([r, c]) => !(carrier && r === carrier[0] && c === carrier[1]));
       }
-      function showBad() {
-        const b = makeBase();
-        const seq = [[5,3,RED],[6,2,BLUE],[5,2,RED],[6,1,BLUE],[5,1,RED],[6,0,BLUE]];
+
+      function connectionLinks(b, show) {
+        const links = [];
         const marks = [];
-        seq.forEach(([r, c, p], i) => { b.set(r, c, p); marks.push({ r, c, label: String(i + 1) }); });
-        msgEl.textContent = '❌ 失敗：D6(1)→C7(2)→C6(3)→B7(4)→B6(5)→A7(6) と左隅まで押し込まれて赤は完全に詰みました！';
-        renderHexBoard(boardEl, b, { interactive: false, customMarks: marks });
+        if (show === 'both' || show === 'bridge') {
+          if (BRIDGE.every(([r, c]) => b.isEmpty(r, c))) {
+            links.push({ from: [5, 2], to: [4, 4], color: '#e03131' });
+            BRIDGE.forEach(([r, c]) => marks.push({ r, c, kind: 'ring', color: '#e03131' }));
+          }
+        }
+        if (show === 'both' || show === 'edge') {
+          if (EDGE.every(([r, c]) => b.isEmpty(r, c))) {
+            EDGE.forEach(([r, c]) => {
+              links.push({ from: [5, 2], to: [r, c], color: '#2b8a3e' });
+              marks.push({ r, c, kind: 'ring', color: '#2b8a3e' });
+            });
+          }
+        }
+        return { links, marks };
       }
-      function showGood() {
+
+      function setLegend(show) {
+        if (!show) { legendEl.innerHTML = ''; return; }
+        const items = [];
+        if (show === 'both' || show === 'bridge') items.push('<span><i class="lg-line red"></i>E5 との2-bridge（D5・D6）</span>');
+        if (show === 'both' || show === 'edge') items.push('<span><i class="lg-line green"></i>下端との2段目連絡（B7・C7）</span>');
+        legendEl.innerHTML = items.join('');
+      }
+
+      function drawFrames(animate) {
+        const list = frames();
+        const fr = list[step];
         const b = makeBase();
-        b.set(5, 2, RED);
-        msgEl.textContent = '✅ 正解：いきなり C6 に跳ぶ（ラダーエスケープ）！E5 とは D5・D6 の2-bridge、下端とも B7・C7 の確定連絡が同時に完成して赤の必勝です！';
+        const marks = [];
+        fr.moves.forEach(([r, c, p], i) => { b.set(r, c, p); marks.push({ r, c, label: String(i + 1) }); });
+        const last = fr.moves.length ? [fr.moves[fr.moves.length - 1][0], fr.moves[fr.moves.length - 1][1]] : null;
+        const conn = connectionLinks(b, fr.show || '');
         renderHexBoard(boardEl, b, {
           interactive: false,
-          customMarks: [{ r: 5, c: 2, label: '★', color: '#ffd43b' }],
-          overlays: { player: RED, bridges: b.findBridges(RED), edgeConnected: b.findEdgeTemplates(RED).connected }
+          customMarks: marks.concat(conn.marks),
+          links: conn.links,
+          lastMove: last,
+          animateLast: !!animate && !!last,
+          winningPath: b.checkWinner() === RED ? b.getWinningPath(RED) : (fr.chain ? guaranteedChain(b) : []),
         });
+        msgEl.textContent = fr.text;
+        stepEl.textContent = 'Step ' + step + ' / ' + (list.length - 1);
+        prevBtn.disabled = step === 0;
+        nextBtn.disabled = step >= list.length - 1;
+        setLegend(fr.show || '');
+        updatePlayBtn();
       }
-      container.querySelector('#ch3-bad').addEventListener('click', showBad);
-      container.querySelector('#ch3-good').addEventListener('click', showGood);
-      container.querySelector('#ch3-reset').addEventListener('click', showInit);
-      showInit();
+
+      function updatePlayBtn() {
+        const list = frames();
+        if (playing) playBtn.textContent = '⏸ 一時停止';
+        else if (step >= list.length - 1) playBtn.textContent = '▶ もう一度再生';
+        else playBtn.textContent = '▶ 再生';
+      }
+
+      function scheduleNext() {
+        if (timer !== null) { clearTimeout(timer); timer = null; }
+        if (!playing || disposed) return;
+        timer = setTimeout(() => {
+          timer = null;
+          if (disposed || !container.isConnected) { playing = false; return; }
+          const list = frames();
+          if (step < list.length - 1) {
+            step++;
+            drawFrames(true);
+          }
+          if (step >= list.length - 1) {
+            playing = false;
+            updatePlayBtn();
+            return;
+          }
+          scheduleNext();
+        }, delay());
+      }
+
+      function startPlayback() {
+        step = 0;
+        playing = true;
+        drawFrames(false);
+        scheduleNext();
+      }
+
+      // ---- try-out (user plays Blue) ----
+      function resetTry() {
+        clearTimers();
+        tryBoard = makeBase();
+        tryBoard.set(5, 2, RED);
+        tryLast = [5, 2];
+        tryDone = false;
+        tryWaiting = false;
+        msgEl.textContent = '赤が C6 に跳んだ直後です。あなたは青。どこに打っても構いません。赤がどう受けて上下をつなぐか見てみましょう。';
+        drawTry(false);
+      }
+
+      function drawTry(animate) {
+        const conn = connectionLinks(tryBoard, tryDone ? '' : 'both');
+        renderHexBoard(boardEl, tryBoard, {
+          interactive: false,
+          hoverPlayer: BLUE,
+          customMarks: conn.marks,
+          links: conn.links,
+          lastMove: tryLast,
+          animateLast: !!animate && !!tryLast,
+          winningPath: tryDone ? tryBoard.getWinningPath(RED) : [],
+          onCellClick: (tryDone || tryWaiting) ? null : onTryClick,
+        });
+        setLegend(tryDone ? '' : 'both');
+      }
+
+      function winsIfRed(r, c) {
+        tryBoard.set(r, c, RED);
+        const w = tryBoard._hasWin(RED);
+        tryBoard.set(r, c, EMPTY);
+        return w;
+      }
+
+      function redReply(blueR, blueC) {
+        const b = tryBoard;
+        // 1) Immediate win if available
+        for (const [r, c] of b.emptyCells()) {
+          if (winsIfRed(r, c)) return { cell: [r, c], why: 'win' };
+        }
+        // 2) Defend the bridge to E5 if Blue intruded
+        if (inList(BRIDGE, blueR, blueC)) {
+          const other = BRIDGE.find(p => !same(p, [blueR, blueC]));
+          if (b.isEmpty(other[0], other[1])) return { cell: other, why: 'bridge' };
+        }
+        // 3) Defend the edge connection if Blue intruded
+        if (inList(EDGE, blueR, blueC)) {
+          const other = EDGE.find(p => !same(p, [blueR, blueC]));
+          if (b.isEmpty(other[0], other[1])) return { cell: other, why: 'edge' };
+        }
+        // 4) Blue played elsewhere: secure a connection, preferring a move that completes the win
+        const order = [...EDGE, ...BRIDGE].filter(([r, c]) => b.isEmpty(r, c));
+        const winning = order.find(([r, c]) => winsIfRed(r, c));
+        if (winning) return { cell: winning, why: 'win' };
+        if (order.length) return { cell: order[0], why: inList(EDGE, order[0][0], order[0][1]) ? 'edge' : 'bridge' };
+        return null;
+      }
+
+      function onTryClick(r, c) {
+        if (tryDone || tryWaiting || !tryBoard.isEmpty(r, c)) return;
+        tryBoard.set(r, c, BLUE);
+        tryLast = [r, c];
+        const reply = redReply(r, c);
+        if (!reply) {
+          msgEl.textContent = '青 ' + coordLabel(r, c) + '。';
+          drawTry(true);
+          return;
+        }
+        tryWaiting = true;
+        pendingReply = { blue: [r, c], reply };
+        msgEl.textContent = '青 ' + coordLabel(r, c) + '。赤の返しを見てみましょう…';
+        drawTry(true);
+        replyTimer = setTimeout(() => {
+          replyTimer = null;
+          if (disposed || !container.isConnected) return;
+          pendingReply = null;
+          const [rr, rc] = reply.cell;
+          tryBoard.set(rr, rc, RED);
+          tryLast = [rr, rc];
+          tryWaiting = false;
+          if (tryBoard.checkWinner() === RED) {
+            tryDone = true;
+            msgEl.textContent = '青 ' + coordLabel(r, c) + ' → 赤 ' + coordLabel(rr, rc) + '！赤が上から下までつながりました（黄色の石）。青がどこで邪魔しても、赤は C6 から必ずつながります。';
+          } else if (reply.why === 'bridge') {
+            msgEl.textContent = '青 ' + coordLabel(r, c) + ' → 赤 ' + coordLabel(rr, rc) + '：ブリッジのもう片方を埋めて E5 とつなぎました。続けて青を打ってみてください。';
+          } else {
+            msgEl.textContent = '青 ' + coordLabel(r, c) + ' → 赤 ' + coordLabel(rr, rc) + '：下端側の連絡を確保しました。続けて青を打ってみてください。';
+          }
+          drawTry(true);
+        }, 550);
+      }
+
+      function setMode(next, autoplay) {
+        clearTimers();
+        playing = false;
+        mode = next;
+        container.querySelectorAll('.ch3-mode').forEach(btn => {
+          const on = btn.dataset.mode === mode;
+          btn.classList.toggle('btn-primary', on);
+          btn.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+        const isTry = mode === 'try';
+        transport.classList.toggle('hidden', isTry);
+        tryControls.classList.toggle('hidden', !isTry);
+        if (isTry) {
+          resetTry();
+        } else if (autoplay) {
+          startPlayback();
+        } else {
+          step = 0;
+          drawFrames(false);
+        }
+      }
+
+      container.querySelectorAll('.ch3-mode').forEach(btn => {
+        btn.addEventListener('click', () => setMode(btn.dataset.mode, true));
+      });
+      playBtn.addEventListener('click', () => {
+        if (mode === 'try') return;
+        if (playing) {
+          playing = false;
+          if (timer !== null) { clearTimeout(timer); timer = null; }
+          updatePlayBtn();
+          return;
+        }
+        if (step >= frames().length - 1) step = 0;
+        playing = true;
+        drawFrames(false);
+        scheduleNext();
+      });
+      prevBtn.addEventListener('click', () => {
+        if (mode === 'try') return;
+        playing = false;
+        if (timer !== null) { clearTimeout(timer); timer = null; }
+        step = Math.max(0, step - 1);
+        drawFrames(false);
+      });
+      nextBtn.addEventListener('click', () => {
+        if (mode === 'try') return;
+        playing = false;
+        if (timer !== null) { clearTimeout(timer); timer = null; }
+        step = Math.min(frames().length - 1, step + 1);
+        drawFrames(false);
+      });
+      container.querySelector('#ch3-restart').addEventListener('click', () => {
+        if (mode === 'try') return;
+        startPlayback();
+      });
+      container.querySelector('#ch3-try-reset').addEventListener('click', resetTry);
+
+      // Auto-start the failure animation when Chapter 3 opens
+      setMode('fail', true);
+
+      return function dispose() {
+        disposed = true;
+        playing = false;
+        const waiting = pendingReply;
+        clearTimers();
+        pendingReply = waiting;
+        // If Red's reply was still pending, apply it now so the board is not left mid-move.
+        if (pendingReply && tryBoard) {
+          const { blue, reply } = pendingReply;
+          pendingReply = null;
+          tryBoard.set(reply.cell[0], reply.cell[1], RED);
+          tryLast = reply.cell;
+          tryWaiting = false;
+          tryDone = tryBoard.checkWinner() === RED;
+          msgEl.textContent = tryDone
+            ? '青 ' + coordLabel(blue[0], blue[1]) + ' → 赤 ' + coordLabel(reply.cell[0], reply.cell[1]) + '！赤が上から下までつながりました（黄色の石）。'
+            : '青 ' + coordLabel(blue[0], blue[1]) + ' → 赤 ' + coordLabel(reply.cell[0], reply.cell[1]) + '。続けて青を打ってみてください。';
+          drawTry(false);
+        }
+      };
     }
   },
   {

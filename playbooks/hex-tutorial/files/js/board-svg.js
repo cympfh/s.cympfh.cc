@@ -201,7 +201,7 @@ export function renderHexBoard(container, board, opts = {}) {
           fill: val === RED ? 'url(#stone-red)' : 'url(#stone-blue)',
           stroke: isWin ? '#ffd43b' : (val === RED ? '#7f1d1d' : '#082f49'),
           'stroke-width': isWin ? 3.2 : 1.3,
-          class: 'hex-stone' + (isWin ? ' winning-stone' : ''),
+          class: 'hex-stone' + (isWin ? ' winning-stone' : '') + (opts.animateLast && opts.lastMove && opts.lastMove[0] === r && opts.lastMove[1] === c ? ' stone-drop' : ''),
         }, cellG);
       }
 
@@ -211,6 +211,7 @@ export function renderHexBoard(container, board, opts = {}) {
           cx, cy, r: R * 0.22,
           fill: 'none', stroke: '#ffffff', 'stroke-width': 2.2,
           'pointer-events': 'none',
+          class: opts.animateLast ? 'latest-ring' : undefined,
         }, cellG);
       }
 
@@ -298,6 +299,23 @@ export function renderHexBoard(container, board, opts = {}) {
       el('circle', {
         cx, cy, r: R * 0.72,
         fill: 'none', stroke: '#f59f00', 'stroke-width': 2, 'stroke-dasharray': '3 3',
+      }, overG);
+    }
+  }
+
+  // Optional explicit link lines between cells (e.g. 2-bridge / edge template carriers)
+  if (opts.links) {
+    for (const lk of opts.links) {
+      const [x1, y1] = center(lk.from[0], lk.from[1]);
+      const [x2, y2] = center(lk.to[0], lk.to[1]);
+      el('line', {
+        x1, y1, x2, y2,
+        stroke: lk.color || '#e03131',
+        'stroke-width': lk.width || 2.6,
+        'stroke-dasharray': lk.dashed === false ? undefined : '6 4',
+        'stroke-linecap': 'round',
+        opacity: '0.9',
+        class: 'hex-link',
       }, overG);
     }
   }

@@ -297,6 +297,61 @@ export class HexBoard {
     return res;
   }
 
+  // Friendly stones connected to (r, c) through stones of the same color (includes (r, c)).
+  _component(player, r, c) {
+    const n = this.size;
+    const seen = new Uint8Array(n * n);
+    const start = r * n + c;
+    seen[start] = 1;
+    const stack = [start];
+    while (stack.length) {
+      const cur = stack.pop();
+      const cr = (cur / n) | 0, cc = cur % n;
+      for (let d = 0; d < 6; d++) {
+        const nr = cr + DIRS[d][0], nc = cc + DIRS[d][1];
+        if (nr < 0 || nr >= n || nc < 0 || nc >= n) continue;
+        const nid = nr * n + nc;
+        if (!seen[nid] && this.grid[nid] === player) { seen[nid] = 1; stack.push(nid); }
+      }
+    }
+    return seen;
+  }
+
+  _componentTouchesOwnEdge(player, comp) {
+    const n = this.size;
+    for (let i = 0; i < n; i++) {
+      if (player === RED) {
+        if (comp[i] || comp[(n - 1) * n + i]) return true;
+      } else {
+        if (comp[i * n] || comp[i * n + (n - 1)]) return true;
+      }
+    }
+    return false;
+  }
+
+  // Threatened bridges whose two anchors are NOT already connected by another path.
+  // A bridge between stones that are already joined elsewhere is redundant, so
+  // defending it is not urgent.
+  findRelevantThreatenedBridges(player) {
+    return this.findThreatenedBridges(player).filter(t => {
+      const comp = this._component(player, t.a[0], t.a[1]);
+      return !comp[t.b[0] * this.size + t.b[1]];
+    });
+  }
+
+  // Threatened 2nd-row edge bridges whose anchor is NOT already connected to one of the player's edges.
+  findRelevantThreatenedEdges(player) {
+    const n = this.size;
+    return this.findEdgeTemplates(player).threatened.filter(t => {
+      const comp = this._component(player, t.anchor[0], t.anchor[1]);
+      return !this._componentTouchesOwnEdge(player, comp);
+    });
+  }
+
+  findRelevantThreats(player) {
+    return [...this.findRelevantThreatenedBridges(player), ...this.findRelevantThreatenedEdges(player)];
+  }
+
   // Edge templates: 2nd-row virtual connections, threatened 2nd-row bridges, and 3rd-row templates
   findEdgeTemplates(player) {
     const n = this.size;

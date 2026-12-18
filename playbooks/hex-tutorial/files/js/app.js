@@ -1,6 +1,6 @@
 // Main UI Controller for Hex 道場
 import { EMPTY, RED, BLUE, opponent, coordLabel, HexBoard } from './engine.js';
-import { chooseAIMove, getHint, analyzePlayerMove } from './ai.js';
+import { chooseAIMove, getHintAsync, analyzePlayerMoveAsync } from './ai.js';
 import { renderHexBoard } from './board-svg.js';
 import { CHAPTERS } from './chapters.js';
 import { PUZZLES } from './puzzles.js';
@@ -26,6 +26,7 @@ const solvedSet = loadSolved();
 
 // ===== TAB NAVIGATION =====
 function switchTab(tabId) {
+  if (tabId !== 'book' && chapterDispose) { chapterDispose(); chapterDispose = null; }
   document.querySelectorAll('.nav-tab').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.tab === tabId);
   });
@@ -60,6 +61,7 @@ function renderHomeDemo() {
 
 // ===== STRATEGY BOOK =====
 let currentChapterIdx = 0;
+let chapterDispose = null;
 
 function renderBookNav() {
   const nav = document.getElementById('chapter-nav');
@@ -80,8 +82,10 @@ function openChapter(idx) {
   document.getElementById('chapter-title').textContent = ch.title;
   document.getElementById('chapter-subtitle').textContent = ch.subtitle;
   const body = document.getElementById('chapter-body');
+  if (chapterDispose) { chapterDispose(); chapterDispose = null; }
   body.innerHTML = '';
-  ch.render(body);
+  const cleanup = ch.render(body);
+  if (typeof cleanup === 'function') chapterDispose = cleanup;
   renderBookNav();
   document.getElementById('chapter-prev').disabled = currentChapterIdx === 0;
   document.getElementById('chapter-next').disabled = currentChapterIdx === CHAPTERS.length - 1;
@@ -272,6 +276,8 @@ let allowSwap = true;
 let coachEnabled = true;
 let aiThinking = false;
 let dojoHintCell = null;
+let coachThinking = false;
+let coachToken = 0; // bumped whenever the position changes, so stale coach results are dropped
 let evalLog = []; // { ply, redProb, player, r, c, loss, bestMove, grade, swapped }
 
 function startNewDojoGame() {
@@ -282,6 +288,8 @@ function startNewDojoGame() {
   coachEnabled = document.getElementById('dojo-coach').checked;
   dojoBoard = new HexBoard(size);
   aiThinking = false;
+  coachThinking = false;
+  coachToken++;
   dojoHintCell = null;
   evalLog = [{ ply: 0, redProb: dojoBoard.evaluateRedWinProb() }];
 
@@ -333,7 +341,7 @@ function renderDojo() {
   if (coachEnabled) {
     const bridges = dojoBoard.findBridges(humanPlayer);
     const edgeInfo = dojoBoard.findEdgeTemplates(humanPlayer);
-    const threatened = [...dojoBoard.findThreatenedBridges(humanPlayer), ...edgeInfo.threatened];
+    const threatened = dojoBoard.findRelevantThreats(humanPlayer);
     overlays = { player: humanPlayer, bridges, threatened, edgeConnected: edgeInfo.connected };
     if (threatened.length > 0 && dojoBoard.winner === EMPTY) {
       const def = threatened[0].defense;
@@ -345,7 +353,7 @@ function renderDojo() {
   }
 
   const last = dojoBoard.history.length > 0 ? dojoBoard.history[dojoBoard.history.length - 1] : null;
-  const canClick = !aiThinking && dojoBoard.winner === EMPTY && dojoBoard.turn === humanPlayer;
+  const canClick = !aiThinking && !coachThinking && dojoBoard.winner === EMPTY && dojoBoard.turn === humanPlayer;
 
   renderHexBoard(document.getElementById('dojo-board'), dojoBoard, {
     hoverPlayer: humanPlayer,
@@ -378,6 +386,8 @@ function renderMoveHistory() {
 
 function rewindToPly(targetPly) {
   if (aiThinking) return;
+  coachToken++;
+  coachThinking = false;
   while (dojoBoard.history.length > targetPly) {
     dojoBoard.undo();
   }
@@ -391,15 +401,23 @@ function rewindToPly(targetPly) {
   }
 }
 
-function handleHumanMove(r, c) {
-  if (aiThinking || dojoBoard.winner !== EMPTY || dojoBoard.turn !== humanPlayer) return;
+async function handleHumanMove(r, c) {
+  if (aiThinking || coachThinking || dojoBoard.winner !== EMPTY || dojoBoard.turn !== humanPlayer) return;
   const before = dojoBoard.clone();
-  const analysis = analyzePlayerMove(before, r, c, humanPlayer);
+  const token = ++coachToken;
   dojoBoard.play(r, c, humanPlayer);
   dojoHintCell = null;
+  const ply = dojoBoard.history.length;
+  coachThinking = true;
+  setCoachMessage('', '🎓 コーチが読んでいます…');
+  renderDojo();
+  await new Promise(res => setTimeout(res, 20));
+  const analysis = await analyzePlayerMoveAsync(before, r, c, humanPlayer, { opponentLevel: aiLevel });
+  if (token !== coachToken) return; // position changed meanwhile (undo / new game)
+  coachThinking = false;
 
   evalLog.push({
-    ply: dojoBoard.history.length,
+    ply,
     redProb: analysis.redProbAfter,
     player: humanPlayer,
     r, c,
@@ -494,7 +512,8 @@ document.getElementById('dojo-coach').addEventListener('change', (e) => {
   renderDojo();
 });
 document.getElementById('dojo-swap-btn').addEventListener('click', () => {
-  if (aiThinking || !dojoBoard.canSwap() || dojoBoard.turn !== humanPlayer) return;
+  if (aiThinking || coachThinking || !dojoBoard.canSwap() || dojoBoard.turn !== humanPlayer) return;
+  coachToken++;
   dojoBoard.applySwap();
   const last = dojoBoard.history[dojoBoard.history.length - 1];
   evalLog.push({ ply: dojoBoard.history.length, redProb: dojoBoard.evaluateRedWinProb(), player: humanPlayer, r: last.r, c: last.c, swapped: true, loss: 0 });
@@ -502,16 +521,29 @@ document.getElementById('dojo-swap-btn').addEventListener('click', () => {
   renderDojo();
   triggerAIMove();
 });
-document.getElementById('dojo-hint').addEventListener('click', () => {
-  if (aiThinking || dojoBoard.winner !== EMPTY || dojoBoard.turn !== humanPlayer) return;
-  const h = getHint(dojoBoard, humanPlayer);
-  if (!h) return;
-  dojoHintCell = [h.r, h.c];
-  setCoachMessage('good', '💡 ヒント：' + h.reason);
+document.getElementById('dojo-hint').addEventListener('click', async () => {
+  if (aiThinking || coachThinking || dojoBoard.winner !== EMPTY || dojoBoard.turn !== humanPlayer) return;
+  const token = ++coachToken;
+  coachThinking = true;
+  setCoachMessage('', '🎓 コーチが読んでいます…');
+  renderDojo();
+  await new Promise(res => setTimeout(res, 20));
+  const h = await getHintAsync(dojoBoard, humanPlayer, { opponentLevel: aiLevel, allowSwap });
+  if (token !== coachToken) return;
+  coachThinking = false;
+  if (h && h.swap) {
+    dojoHintCell = null;
+    setCoachMessage('good', '💡 ヒント：' + h.reason);
+  } else if (h) {
+    dojoHintCell = [h.r, h.c];
+    setCoachMessage('good', '💡 ヒント：' + h.reason);
+  }
   renderDojo();
 });
 document.getElementById('dojo-undo').addEventListener('click', () => {
   if (aiThinking || dojoBoard.history.length === 0) return;
+  coachToken++;
+  coachThinking = false;
   // Undo back to human's turn
   dojoBoard.undo();
   evalLog.pop();

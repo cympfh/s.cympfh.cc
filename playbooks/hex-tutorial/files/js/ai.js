@@ -210,6 +210,10 @@ class MCTSNode {
 }
 
 export async function chooseStrongMove(board, player, options = {}) {
+  return runStrongSearch(board, player, options);
+}
+
+async function runStrongSearch(board, player, options = {}) {
   const win = findImmediateWin(board, player);
   if (win) return { r: win[0], c: win[1], swap: false };
 
@@ -371,7 +375,13 @@ export async function chooseStrongMove(board, player, options = {}) {
     }
   }
   const m = bestChild.move;
-  return { r: (m / n) | 0, c: m % n, swap: false, visits: bestChild.visits, totalIters: iters };
+  const stats = root.children.map(ch => ({
+    r: (ch.move / n) | 0,
+    c: ch.move % n,
+    visits: ch.visits,
+    winRate: ch.visits > 0 ? ch.wins / ch.visits : 0.5,
+  }));
+  return { r: (m / n) | 0, c: m % n, swap: false, visits: bestChild.visits, totalIters: iters, stats };
 }
 
 export async function chooseAIMove(board, level = 'intermediate', allowSwap = true, options = {}) {
@@ -384,91 +394,225 @@ export async function chooseAIMove(board, level = 'intermediate', allowSwap = tr
   return chooseStrongMove(board, player, options);
 }
 
-// --- Real-time Coach & Hint Engine ---
-export function getHint(board, player = board.turn) {
-  if (board.winner !== EMPTY) return null;
+// --- Real-time Coach & Hint Engine (MCTS + RAVE) ---
 
-  const win = findImmediateWin(board, player);
-  if (win) {
-    return {
-      r: win[0], c: win[1],
-      reason: coordLabel(win[0], win[1]) + ' に打つと今すぐ両端がつながって勝利です！',
-      tag: 'win'
-    };
+// Search budget for the coach: stronger than the opponent AI.
+export function coachBudget(level, size) {
+  const scale = size <= 7 ? 1 : size <= 9 ? 1.1 : 1.2;
+  if (level === 'strong') return { timeBudgetMs: Math.round(750 * scale), maxIters: 200000 };
+  return { timeBudgetMs: Math.round(400 * scale), maxIters: 200000 };
+}
+
+function boardKey(board, player) {
+  return board.size + '|' + player + '|' + board.turn + '|' + board.grid.join('');
+}
+
+// Latest coach recommendation, keyed by board state, so feedback never contradicts the hint.
+let lastCoachHint = null;
+
+function rememberHint(board, player, hint) {
+  lastCoachHint = { key: boardKey(board, player), r: hint.r, c: hint.c };
+}
+
+function cachedHintFor(board, player) {
+  if (lastCoachHint && lastCoachHint.key === boardKey(board, player)) return lastCoachHint;
+  return null;
+}
+
+function statFor(stats, r, c) {
+  return stats.find(s => s.r === r && s.c === c) || null;
+}
+
+function describeMove(board, player, r, c, stats, best, threats) {
+  const label = coordLabel(r, c);
+  const threat = threats.find(t => t.defense[0] === r && t.defense[1] === c);
+  if (threat) {
+    return { reason: 'ブリッジに割り込まれています！もう片方の ' + label + ' を埋めれば確実につながります。', tag: 'bridge-save' };
   }
-
-  const opp = opponent(player);
-  const oppWin = findImmediateWin(board, opp);
-  if (oppWin) {
-    return {
-      r: oppWin[0], c: oppWin[1],
-      reason: '相手が次に ' + coordLabel(oppWin[0], oppWin[1]) + ' で勝ちます。ここは絶対の受けです！',
-      tag: 'urgent'
-    };
-  }
-
-  const threatened = [
-    ...board.findThreatenedBridges(player),
-    ...board.findEdgeTemplates(player).threatened,
-  ];
-  if (threatened.length > 0) {
-    const t = threatened[0];
-    return {
-      r: t.defense[0], c: t.defense[1],
-      reason: 'ブリッジに割り込まれています！もう片方の ' + coordLabel(t.defense[0], t.defense[1]) + ' を埋めれば100%つながります。',
-      tag: 'bridge-save'
-    };
-  }
-
-  const mv = chooseIntermediateMove(board, player);
   const beforeB = board.findBridges(player).length;
   const beforeE = board.findEdgeTemplates(player).connected.length;
   const test = board.clone();
-  test.play(mv.r, mv.c, player);
+  test.play(r, c, player);
   const newB = test.findBridges(player).length - beforeB;
   const newE = test.findEdgeTemplates(player).connected.length - beforeE;
-
+  const opp = opponent(player);
+  const oppThreat = test.findImmediateWin ? null : null;
   let reason;
   if (newE > 0) {
-    reason = coordLabel(mv.r, mv.c) + ' に打つと端との確定連絡（エッジテンプレート）が完成します。';
+    reason = label + ' に打つと端との確定連絡（エッジテンプレート）が完成します。';
   } else if (newB > 0) {
-    reason = coordLabel(mv.r, mv.c) + ' で新しい2-bridge（仮想連絡）を組んで、相手の切断を防ぎつつ前進できます。';
+    reason = label + ' で新しい2-bridge（仮想連絡）を組んで、相手の切断を防ぎつつ前進できます。';
   } else {
-    reason = coordLabel(mv.r, mv.c) + ' が双方の最短経路が交差する急所（要点）です。';
+    reason = label + ' が、コーチの読み（モンテカルロ探索）で最も勝率の高い一手です。';
   }
-  return { r: mv.r, c: mv.c, reason, tag: 'positional' };
+  if (threats.length > 0) {
+    reason += '（ブリッジの修復より、こちらを優先した方が勝ちやすくなります）';
+  }
+  void best; void oppThreat; void opp; void stats;
+  return { reason, tag: 'positional' };
 }
 
-export function analyzePlayerMove(boardBefore, r, c, player) {
-  const n = boardBefore.size;
-  const probBefore = boardBefore.evaluateRedWinProb();
-  const myBefore = player === RED ? probBefore : 1 - probBefore;
+// Synchronous fallback kept for compatibility (uses the intermediate heuristic).
+export function getHint(board, player = board.turn) {
+  if (board.winner !== EMPTY) return null;
+  const win = findImmediateWin(board, player);
+  if (win) {
+    return { r: win[0], c: win[1], reason: coordLabel(win[0], win[1]) + ' に打つと今すぐ両端がつながって勝利です！', tag: 'win' };
+  }
+  const opp = opponent(player);
+  const oppWin = findImmediateWin(board, opp);
+  if (oppWin) {
+    return { r: oppWin[0], c: oppWin[1], reason: '相手が次に ' + coordLabel(oppWin[0], oppWin[1]) + ' で勝ちます。ここは絶対の受けです！', tag: 'urgent' };
+  }
+  const threats = board.findRelevantThreats(player);
+  if (threats.length > 0) {
+    const t = threats[0];
+    return { r: t.defense[0], c: t.defense[1], reason: 'ブリッジに割り込まれています！もう片方の ' + coordLabel(t.defense[0], t.defense[1]) + ' を埋めれば確実につながります。', tag: 'bridge-save' };
+  }
+  const mv = chooseIntermediateMove(board, player);
+  return { r: mv.r, c: mv.c, reason: coordLabel(mv.r, mv.c) + ' が有力な一手です。', tag: 'positional' };
+}
 
-  const threatenedBefore = [
-    ...boardBefore.findThreatenedBridges(player),
-    ...boardBefore.findEdgeTemplates(player).threatened,
-  ];
+function findImmediateWins(board, player) {
+  const res = [];
+  for (const [r, c] of board.emptyCells()) {
+    board.set(r, c, player);
+    const won = board._hasWin(player);
+    board.set(r, c, EMPTY);
+    if (won) res.push([r, c]);
+  }
+  return res;
+}
+
+// Opponent winning cells after 'player' plays (r, c). Empty => safe for now.
+function oppWinsAfter(board, player, r, c) {
+  const opp = opponent(player);
+  board.set(r, c, player);
+  const wins = board._hasWin(player) ? [] : findImmediateWins(board, opp);
+  board.set(r, c, EMPTY);
+  return wins;
+}
+
+// Swap advice for the coach. Returns null when swap is not available.
+export function coachSwapAdvice(board, player, allowSwap) {
+  if (!allowSwap || !board.canSwap() || player !== BLUE) return null;
+  const first = board.history[0];
+  const s = openingStrength(board.size, first.r, first.c);
+  const label = coordLabel(first.r, first.c);
+  if (s >= 0.55) {
+    return { swap: true, recommended: true, strength: s, reason: '相手の初手 ' + label + ' は強い位置です。スワップして、この石を自分（青）のものにするのがおすすめです。' };
+  }
+  return { swap: true, recommended: false, strength: s, reason: '相手の初手 ' + label + ' はあまり強くありません。スワップせずに、中央付近へ打つのがおすすめです。' };
+}
+
+// Strong coach hint: immediate win / block checks first, then MCTS+RAVE.
+export async function getHintAsync(board, player = board.turn, options = {}) {
+  if (board.winner !== EMPTY) return null;
+  const cached = cachedHintFor(board, player);
+  const level = options.opponentLevel || 'intermediate';
+
+  const win = findImmediateWin(board, player);
+  if (win) {
+    const h = { r: win[0], c: win[1], reason: coordLabel(win[0], win[1]) + ' に打つと今すぐ両端がつながって勝利です！', tag: 'win' };
+    rememberHint(board, player, h);
+    return h;
+  }
+  const opp = opponent(player);
+  const oppWin = findImmediateWin(board, opp);
+  if (oppWin) {
+    const h = { r: oppWin[0], c: oppWin[1], reason: '相手が次に ' + coordLabel(oppWin[0], oppWin[1]) + ' で勝ちます。ここは絶対の受けです！', tag: 'urgent' };
+    rememberHint(board, player, h);
+    return h;
+  }
+
+  // Swap rule: when the coach's side (Blue) may swap, advise on it first.
+  const swapAdvice = coachSwapAdvice(board, player, !!options.allowSwap);
+  if (swapAdvice && swapAdvice.recommended) {
+    return { swap: true, recommended: true, r: null, c: null, reason: swapAdvice.reason, tag: 'swap' };
+  }
+
+  const budget = { ...coachBudget(level, board.size), ...(options.budget || {}) };
+  if (options.yieldAsync !== undefined) budget.yieldAsync = options.yieldAsync;
+  const search = await runStrongSearch(board, player, budget);
+  const stats = search.stats || [];
+  const best = statFor(stats, search.r, search.c);
+  const threats = board.findRelevantThreats(player);
+
+  let pick = { r: search.r, c: search.c };
+  // If a relevant bridge defense is within a tiny margin of the best move, prefer it (teaching value, no real loss).
+  if (best && threats.length > 0 && !threats.some(t => t.defense[0] === pick.r && t.defense[1] === pick.c)) {
+    let cand = null;
+    for (const t of threats) {
+      const s = statFor(stats, t.defense[0], t.defense[1]);
+      if (s && best.winRate - s.winRate <= 0.02 && (!cand || s.winRate > cand.winRate)) cand = s;
+    }
+    if (cand) pick = { r: cand.r, c: cand.c };
+  }
+  void cached;
+  // Safety filter: if the chosen move lets the opponent win on the next move,
+  // switch to the best-evaluated move that does not (when one exists).
+  let safetyNote = '';
+  const oppWinsNow = oppWinsAfter(board, player, pick.r, pick.c);
+  if (oppWinsNow.length > 0) {
+    const ranked = [...stats].sort((a, b) => b.visits - a.visits);
+    const safe = ranked.find(s => oppWinsAfter(board, player, s.r, s.c).length === 0);
+    if (safe) {
+      safetyNote = 'この手を逃すと、相手に次の手で勝ち筋を作られてしまいます。';
+      pick = { r: safe.r, c: safe.c };
+    }
+  }
+  const desc = describeMove(board, player, pick.r, pick.c, stats, best, threats);
+  if (safetyNote) desc.reason = safetyNote + desc.reason;
+  if (swapAdvice && !swapAdvice.recommended) desc.reason = swapAdvice.reason + ' ' + desc.reason;
+  const h = { r: pick.r, c: pick.c, reason: desc.reason, tag: desc.tag, stats };
+  rememberHint(board, player, h);
+  return h;
+}
+
+export async function analyzePlayerMoveAsync(boardBefore, r, c, player, options = {}) {
+  const n = boardBefore.size;
+  const level = options.opponentLevel || 'intermediate';
+  const hint = cachedHintFor(boardBefore, player);
+  const playedHint = !!hint && hint.r === r && hint.c === c;
+
+  const threats = boardBefore.findRelevantThreats(player);
   const bridgesBefore = boardBefore.findBridges(player).length;
   const edgesBefore = boardBefore.findEdgeTemplates(player).connected.length;
 
   const boardAfter = boardBefore.clone();
   boardAfter.play(r, c, player);
-
   const probAfter = boardAfter.evaluateRedWinProb();
   const myAfter = player === RED ? probAfter : 1 - probAfter;
+  const probBefore = boardBefore.evaluateRedWinProb();
+  const myBefore = player === RED ? probBefore : 1 - probBefore;
 
-  const best = chooseIntermediateMove(boardBefore, player);
-  const boardBest = boardBefore.clone();
-  boardBest.play(best.r, best.c, player);
-  const probBest = boardBest.evaluateRedWinProb();
-  const myBest = player === RED ? probBest : 1 - probBest;
-
-  const loss = Math.max(0, myBest - myAfter);
   const bridgesAfter = boardAfter.findBridges(player).length;
   const edgesAfter = boardAfter.findEdgeTemplates(player).connected.length;
+  const defended = threats.some(t => t.defense[0] === r && t.defense[1] === c);
 
-  const defended = threatenedBefore.some(t => t.defense[0] === r && t.defense[1] === c);
-  const missedDefense = threatenedBefore.length > 0 && !defended && boardAfter.winner !== player;
+  let best = { r, c };
+  let loss = 0;
+  let stats = [];
+  if (boardAfter.winner !== player) {
+    const budget = { ...coachBudget(level, n), ...(options.budget || {}) };
+    if (options.yieldAsync !== undefined) budget.yieldAsync = options.yieldAsync;
+    // Analysis budget can be a bit smaller than the hint budget to keep the UI snappy.
+    if (!options.budget) budget.timeBudgetMs = Math.round(budget.timeBudgetMs * 0.8);
+    const search = await runStrongSearch(boardBefore, player, budget);
+    stats = search.stats || [];
+    best = { r: search.r, c: search.c };
+    if (hint && boardBefore.isEmpty(hint.r, hint.c)) {
+      // Use the coach's own recommendation as the reference when it exists.
+      best = { r: hint.r, c: hint.c };
+    }
+    const sBest = statFor(stats, best.r, best.c);
+    const sPlayed = statFor(stats, r, c);
+    if (sBest && sPlayed) loss = Math.max(0, sBest.winRate - sPlayed.winRate);
+    else if (sBest && !sPlayed) loss = 0;
+  }
+
+  const defenseBest = threats.some(t => t.defense[0] === best.r && t.defense[1] === best.c);
+  const missedDefense = threats.length > 0 && !defended && defenseBest && loss >= 0.05 && boardAfter.winner !== player;
 
   let grade = 'good';
   let message = '';
@@ -476,34 +620,39 @@ export function analyzePlayerMove(boardBefore, r, c, player) {
   if (boardAfter.winner === player) {
     grade = 'brilliant';
     message = '🎉 ' + coordLabel(r, c) + ' で見事につながりました！勝利です！';
+  } else if (playedHint) {
+    grade = defended ? 'brilliant' : 'good';
+    message = '💡 ' + coordLabel(r, c) + ' はコーチのおすすめどおりの一手です！';
+  } else if (loss < 0.03) {
+    if (defended) {
+      grade = 'brilliant';
+      message = '✨ ナイス防衛！' + coordLabel(r, c) + ' でブリッジをしっかりつなぎ止めました。';
+    } else if (edgesAfter > edgesBefore) {
+      grade = 'brilliant';
+      message = '🏁 ' + coordLabel(r, c) + ' で端との確定連絡（エッジテンプレート）が完成しました！';
+    } else if (bridgesAfter > bridgesBefore) {
+      grade = 'good';
+      message = '🔗 ' + coordLabel(r, c) + ' でブリッジを形成！直接つなぐより広く効率的です。';
+    } else {
+      grade = 'good';
+      message = '👍 ' + coordLabel(r, c) + ' は良い一手です（コーチの最善手とほぼ同じ評価）。';
+    }
   } else if (missedDefense) {
-    const def = threatenedBefore[0].defense;
-    grade = 'blunder';
+    const def = threats.find(t => t.defense[0] === best.r && t.defense[1] === best.c).defense;
+    grade = loss >= 0.12 ? 'blunder' : 'inaccuracy';
     message = '⚠️ ブリッジ防衛を見落としました！' + coordLabel(def[0], def[1]) + ' を埋めないと切断されてしまいます。';
-  } else if (defended) {
-    grade = 'brilliant';
-    message = '✨ ナイス防衛！' + coordLabel(r, c) + ' でブリッジをしっかりつなぎ止めました。';
-  } else if (loss >= 0.14) {
+  } else if (loss >= 0.12) {
     grade = 'blunder';
-    message = '💦 少しもったいない手です。' + coordLabel(best.r, best.c) + ' の方が中央・連絡の急所でした。';
-  } else if (edgesAfter > edgesBefore) {
-    grade = 'brilliant';
-    message = '🏁 ' + coordLabel(r, c) + ' で端との確定連絡（エッジテンプレート）が完成しました！';
-  } else if (bridgesAfter > bridgesBefore) {
-    grade = 'good';
-    message = '🔗 ' + coordLabel(r, c) + ' でブリッジを形成！直接つなぐより広く効率的です。';
+    message = '💦 少しもったいない手です。' + coordLabel(best.r, best.c) + ' の方が勝ちやすくなる手でした。';
   } else if (
     boardBefore.history.length < n &&
     ((player === RED && (r === 0 || r === n - 1)) || (player === BLUE && (c === 0 || c === n - 1)))
   ) {
     grade = 'inaccuracy';
     message = '💡 序盤に1段目（' + coordLabel(r, c) + '）へ打つと相手に押し込まれがちです。2段目からブリッジでつなぐのが定石です。';
-  } else if (loss >= 0.07) {
+  } else {
     grade = 'inaccuracy';
     message = '🤔 悪くはありませんが、' + coordLabel(best.r, best.c) + ' の方がさらに有力でした。';
-  } else {
-    grade = 'good';
-    message = '👍 ' + coordLabel(r, c) + ' は堅実な一手です。';
   }
 
   return {
@@ -514,5 +663,36 @@ export function analyzePlayerMove(boardBefore, r, c, player) {
     redProbAfter: probAfter,
     loss,
     bestMove: best,
+    playedHint,
   };
+}
+
+// Legacy synchronous analysis (kept so existing callers keep working).
+export function analyzePlayerMove(boardBefore, r, c, player) {
+  const probBefore = boardBefore.evaluateRedWinProb();
+  const myBefore = player === RED ? probBefore : 1 - probBefore;
+  const boardAfter = boardBefore.clone();
+  boardAfter.play(r, c, player);
+  const probAfter = boardAfter.evaluateRedWinProb();
+  const myAfter = player === RED ? probAfter : 1 - probAfter;
+  const threats = boardBefore.findRelevantThreats(player);
+  const defended = threats.some(t => t.defense[0] === r && t.defense[1] === c);
+  const hint = cachedHintFor(boardBefore, player);
+  let grade = 'good';
+  let message = '👍 ' + coordLabel(r, c) + ' は堅実な一手です。';
+  let best = { r, c };
+  if (boardAfter.winner === player) {
+    grade = 'brilliant';
+    message = '🎉 ' + coordLabel(r, c) + ' で見事につながりました！勝利です！';
+  } else if (hint && hint.r === r && hint.c === c) {
+    message = '💡 ' + coordLabel(r, c) + ' はコーチのおすすめどおりの一手です！';
+  } else if (threats.length > 0 && !defended) {
+    best = { r: threats[0].defense[0], c: threats[0].defense[1] };
+    grade = 'blunder';
+    message = '⚠️ ブリッジ防衛を見落としました！' + coordLabel(best.r, best.c) + ' を埋めないと切断されてしまいます。';
+  } else if (defended) {
+    grade = 'brilliant';
+    message = '✨ ナイス防衛！' + coordLabel(r, c) + ' でブリッジをしっかりつなぎ止めました。';
+  }
+  return { grade, message, myBefore, myAfter, redProbAfter: probAfter, loss: 0, bestMove: best };
 }
