@@ -1,0 +1,38 @@
+---
+# Hex 道場 (Nagato's Hex tutorial): static site served by nginx:alpine.
+# Source lives in this repo (its files/ directory), copied to
+# /home/ubuntu/git/hex-tutorial like the nginx playbook's copy_files.
+# No secrets, no persistent volume.
+# 8100 is published only on loopback + docker0 (nginx reaches it via 172.17.0.1).
+- hosts: deploy
+  vars:
+    copy_files:
+      - Dockerfile
+      - nginx.conf
+      - index.html
+      - style.css
+      - js/ai.js
+      - js/app.js
+      - js/board-svg.js
+      - js/chapters.js
+      - js/engine.js
+      - js/puzzles.js
+    tag: hex-tutorial
+    full_command: >-
+      docker run -d
+        -p 127.0.0.1:8100:80
+        -p 172.17.0.1:8100:80
+        --restart=always
+        --name={{ tag }}
+        {{ tag }}
+  pre_tasks:
+  # copy puts a directory *inside* an existing destination, so the js files
+  # are listed one by one; make sure their directory exists first.
+  - name: js directory
+    file:
+      path: /home/ubuntu/git/{{ tag }}/js
+      state: directory
+      mode: "0755"
+  roles:
+  - docker_build
+  - docker_deploy

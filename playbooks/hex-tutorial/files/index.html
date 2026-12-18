@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Hex 道場 — 戦術書・詰Hex・AI対局</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>⬡</text></svg>">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand" id="brand-home" role="button" tabindex="0">
+        <span class="brand-hex">⬡</span>
+        <div>
+          <span class="brand-title">Hex 道場</span>
+          <span class="brand-sub">戦術書・詰Hex・AI対局</span>
+        </div>
+      </div>
+      <nav class="main-nav" aria-label="メインナビゲーション">
+        <button class="nav-tab active" data-tab="home">はじめに</button>
+        <button class="nav-tab" data-tab="book">戦術書 <span class="badge">6章</span></button>
+        <button class="nav-tab" data-tab="puzzles">詰Hex <span class="badge" id="nav-puzzle-badge">0/18</span></button>
+        <button class="nav-tab" data-tab="dojo">AI 対局道場</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="main-container">
+    <!-- ===== TAB: HOME / QUICK START ===== -->
+    <section class="tab-panel active" id="tab-home">
+      <div class="hero">
+        <div class="hero-text">
+          <h1>Hex で「必ず負ける」を卒業する道場</h1>
+          <p class="hero-lead">
+            Hex は「石を隣に直接つなごうとする」と絶対に勝てないゲームです。<br>
+            <strong>ブリッジ（2-bridge）</strong>と<strong>端へのつなぎ方（エッジテンプレート）</strong>の2つを身につけるだけで、見違えるほど強くなります。
+          </p>
+          <div class="hero-actions">
+            <button class="btn btn-primary btn-lg" data-goto="book">第1章から読む</button>
+            <button class="btn btn-lg" data-goto="puzzles">詰Hex（18問）を解く</button>
+            <button class="btn btn-lg" data-goto="dojo">すぐ AI と対局する</button>
+          </div>
+        </div>
+        <div class="hero-visual">
+          <div id="home-demo-board" class="mini-board-wrap"></div>
+          <p class="hero-caption">7×7 はたった3手（2-bridge 連鎖）で上下が確定連絡！</p>
+        </div>
+      </div>
+
+      <div class="roadmap-grid">
+        <article class="roadmap-card" data-goto="book">
+          <div class="roadmap-step">STEP 1</div>
+          <h2>図解つき戦術書（全6章）</h2>
+          <p>動かせるミニ盤面で「ブリッジ」「2〜4段目エッジテンプレート」「ラダー回避」「ダブルスレット」「スワップ基準」「負けパターン」を体感しながら学べます。</p>
+          <span class="roadmap-link">戦術書を開く →</span>
+        </article>
+        <article class="roadmap-card" data-goto="puzzles">
+          <div class="roadmap-step">STEP 2</div>
+          <h2>詰Hex（全18問）</h2>
+          <p>初級・中級・上級の3段階。盤面をクリックして解く実戦ドリルで、ブリッジ防衛と急所を見る目を身体に染み込ませます。</p>
+          <span class="roadmap-link" id="home-puzzle-status">進捗: 0 / 18 問クリア →</span>
+        </article>
+        <article class="roadmap-card" data-goto="dojo">
+          <div class="roadmap-step">STEP 3</div>
+          <h2>AI 対局道場＋コーチ</h2>
+          <p>7×7 / 9×9 / 11×11、スワップルール、AI 3段階（入門〜強め MCTS）。ブリッジ可視化・リアルタイム助言・ヒント・待った・局後グラフ振り返りつき。</p>
+          <span class="roadmap-link">対局をはじめる →</span>
+        </article>
+      </div>
+    </section>
+
+    <!-- ===== TAB: STRATEGY BOOK ===== -->
+    <section class="tab-panel" id="tab-book">
+      <div class="book-layout">
+        <aside class="book-sidebar">
+          <h2 class="sidebar-title">目次（全6章）</h2>
+          <div class="chapter-nav" id="chapter-nav"></div>
+        </aside>
+        <article class="book-content">
+          <div class="chapter-header">
+            <span class="chapter-num" id="chapter-num"></span>
+            <h2 id="chapter-title"></h2>
+            <p class="chapter-sub" id="chapter-subtitle"></p>
+          </div>
+          <div id="chapter-body"></div>
+          <div class="chapter-footer">
+            <button class="btn" id="chapter-prev">← 前の章</button>
+            <button class="btn btn-primary" id="chapter-next">次の章 →</button>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- ===== TAB: PUZZLES ===== -->
+    <section class="tab-panel" id="tab-puzzles">
+      <div class="puzzles-header">
+        <div>
+          <h2>詰Hex（タクティクス問題集・全18問）</h2>
+          <p class="muted">盤面をクリックして最善手を打ちましょう。複数手問題では相手が最善の抵抗をしてきます。</p>
+        </div>
+        <div class="puzzle-progress-box">
+          <div class="progress-text" id="puzzle-progress-text">クリア: 0 / 18</div>
+          <div class="progress-bar"><div class="progress-fill" id="puzzle-progress-fill"></div></div>
+        </div>
+      </div>
+
+      <div class="puzzle-filters" id="puzzle-filters">
+        <button class="filter-btn active" data-level="all">すべて (18)</button>
+        <button class="filter-btn" data-level="beginner">初級：ブリッジ (6)</button>
+        <button class="filter-btn" data-level="intermediate">中級：エッジ・切断 (6)</button>
+        <button class="filter-btn" data-level="advanced">上級：ラダー・必勝 (6)</button>
+      </div>
+
+      <div class="puzzle-layout">
+        <aside class="puzzle-list" id="puzzle-list"></aside>
+        <div class="puzzle-stage">
+          <div class="puzzle-meta">
+            <span class="level-pill" id="pz-level"></span>
+            <h3 id="pz-title"></h3>
+            <span class="turn-pill" id="pz-turn"></span>
+          </div>
+          <p class="puzzle-prompt" id="pz-prompt"></p>
+          <div class="puzzle-board-wrap" id="pz-board"></div>
+          <div class="puzzle-feedback" id="pz-feedback"></div>
+          <div class="puzzle-controls">
+            <button class="btn" id="pz-hint">💡 ヒント</button>
+            <button class="btn" id="pz-answer">👁 解答を見る</button>
+            <button class="btn" id="pz-reset">↺ リセット</button>
+            <button class="btn btn-primary" id="pz-next">次の問題 →</button>
+          </div>
+          <div class="puzzle-explanation hidden" id="pz-explanation"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== TAB: AI DOJO ===== -->
+    <section class="tab-panel" id="tab-dojo">
+      <div class="dojo-toolbar">
+        <label class="control-item">
+          <span>盤面</span>
+          <select id="dojo-size">
+            <option value="7" selected>7×7（練習の王道）</option>
+            <option value="9">9×9（中盤戦）</option>
+            <option value="11">11×11（公式サイズ）</option>
+          </select>
+        </label>
+        <label class="control-item">
+          <span>あなた</span>
+          <select id="dojo-color">
+            <option value="1" selected>先手・赤（上下）</option>
+            <option value="2">後手・青（左右）</option>
+          </select>
+        </label>
+        <label class="control-item">
+          <span>AI 強さ</span>
+          <select id="dojo-level">
+            <option value="beginner">入門（ブリッジ練習向け）</option>
+            <option value="intermediate" selected>中級（手堅い実戦派）</option>
+            <option value="strong">強め（MCTS探索）</option>
+          </select>
+        </label>
+        <label class="control-check">
+          <input type="checkbox" id="dojo-swap" checked>
+          <span>スワップルール</span>
+        </label>
+        <label class="control-check">
+          <input type="checkbox" id="dojo-coach" checked>
+          <span>リアルタイムコーチ</span>
+        </label>
+        <button class="btn btn-primary" id="dojo-new">新規対局</button>
+      </div>
+
+      <div class="dojo-layout">
+        <div class="dojo-board-col">
+          <div class="dojo-status-bar">
+            <div class="status-pill" id="dojo-status">あなた（赤・上下）の番です</div>
+            <div class="status-legend">
+              <span class="dot red"></span>赤：上↔下
+              <span class="dot blue"></span>青：左↔右
+            </div>
+          </div>
+
+          <div class="swap-banner hidden" id="dojo-swap-banner">
+            <span>🔄 スワップ可能です（相手の1手目を自分の石として左右対称に奪えます）</span>
+            <button class="btn btn-sm btn-primary" id="dojo-swap-btn">スワップする</button>
+          </div>
+
+          <div class="dojo-board-wrap" id="dojo-board"></div>
+
+          <div class="dojo-action-bar">
+            <button class="btn" id="dojo-hint">💡 ヒント</button>
+            <button class="btn" id="dojo-undo">↩ 待った</button>
+            <button class="btn" id="dojo-review-btn">📊 振り返りを見る</button>
+          </div>
+        </div>
+
+        <aside class="dojo-side-col">
+          <div class="panel-card" id="coach-panel">
+            <h3>🎓 リアルタイムコーチ</h3>
+            <div class="coach-alert hidden" id="coach-alert"></div>
+            <div class="coach-message" id="coach-message">
+              対局を始めると、ブリッジの可視化・切断警告・一手ごとのアドバイスが表示されます。
+            </div>
+            <div class="coach-legend">
+              <span><strong>---</strong> 有効な2-bridge</span>
+              <span><strong>!</strong> 切断の危機（急所）</span>
+              <span><strong>黄枠</strong> 端と確定連絡</span>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <h3>📝 棋譜（クリックでその局面へ戻る）</h3>
+            <div class="move-history" id="dojo-history">
+              <span class="muted">まだ手がありません</span>
+            </div>
+          </div>
+
+          <div class="panel-card hidden" id="review-panel">
+            <h3>📊 局後振り返り（形勢推移）</h3>
+            <div id="review-chart" class="review-chart"></div>
+            <div id="review-mistakes" class="review-mistakes"></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <p>Hex 道場 — 2-bridge とエッジテンプレートで強くなる練習ツール</p>
+  </footer>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
