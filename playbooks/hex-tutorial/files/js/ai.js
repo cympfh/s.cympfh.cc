@@ -696,3 +696,17 @@ export function analyzePlayerMove(boardBefore, r, c, player) {
   }
   return { grade, message, myBefore, myAfter, redProbAfter: probAfter, loss: 0, bestMove: best };
 }
+
+// --- Helpers exported for the oni-grade coach (worker-based search lives in app.js) ---
+export function coachCachedHint(board, player) {
+  return cachedHintFor(board, player);
+}
+export function coachRememberHint(board, player, hint) {
+  rememberHint(board, player, hint);
+}
+export function coachDescribeMove(board, player, r, c) {
+  return describeMove(board, player, r, c, [], null, board.findRelevantThreats(player));
+}
+export function coachImmediateWin(board, player) {
+  return findImmediateWin(board, player);
+}

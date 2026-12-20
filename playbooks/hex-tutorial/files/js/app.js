@@ -1,6 +1,7 @@
 // Main UI Controller for Hex 道場
 import { EMPTY, RED, BLUE, opponent, coordLabel, HexBoard } from './engine.js';
-import { chooseAIMove, getHintAsync, analyzePlayerMoveAsync } from './ai.js';
+import { chooseAIMove, getHintAsync, analyzePlayerMoveAsync, openingStrength, coachSwapAdvice, coachCachedHint, coachRememberHint, coachDescribeMove, coachImmediateWin } from './ai.js';
+import { oniSearchAsync, cancelOniSearch } from './oni-client.js';
 import { renderHexBoard } from './board-svg.js';
 import { CHAPTERS } from './chapters.js';
 import { PUZZLES } from './puzzles.js';
@@ -27,6 +28,8 @@ const solvedSet = loadSolved();
 // ===== TAB NAVIGATION =====
 function switchTab(tabId) {
   if (tabId !== 'book' && chapterDispose) { chapterDispose(); chapterDispose = null; }
+  if (tabId !== 'dojo' && cancelDojoThinking()) renderDojo();
+  if (tabId === 'dojo') resumeAITurnIfNeeded();
   document.querySelectorAll('.nav-tab').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.tab === tabId);
   });
@@ -278,7 +281,49 @@ let aiThinking = false;
 let dojoHintCell = null;
 let coachThinking = false;
 let coachToken = 0; // bumped whenever the position changes, so stale coach results are dropped
+let aiToken = 0; // bumped whenever a pending AI move must be discarded
+const ONI_MOVE_MS = 5000;
+const ONI_HINT_MS = 4500;
+const ONI_ANALYSIS_MS = 500;
+
+function fmtNum(x) { return Math.round(x).toLocaleString('en-US'); }
+
+// Stop any oni/coach search immediately and invalidate pending AI/coach results.
+function cancelDojoThinking() {
+  const wasBusy = aiThinking || coachThinking;
+  cancelOniSearch();
+  aiToken++;
+  coachToken++;
+  aiThinking = false;
+  coachThinking = false;
+  return wasBusy;
+}
+
+// If it is the AI's turn but the AI is not thinking (e.g. its search was cancelled by leaving the tab),
+// restart the AI's turn so the game never gets stuck.
+function resumeAITurnIfNeeded() {
+  if (aiThinking || coachThinking) return;
+  if (dojoBoard.winner !== EMPTY || dojoBoard.turn === humanPlayer) return;
+  triggerAIMove();
+}
+
+function isValidAIMove(mv) {
+  if (!mv || mv.error) return false;
+  if (mv.swap) return dojoBoard.canSwap();
+  return Number.isInteger(mv.r) && Number.isInteger(mv.c) && mv.r >= 0 && mv.c >= 0 &&
+    mv.r < dojoBoard.size && mv.c < dojoBoard.size && dojoBoard.isEmpty(mv.r, mv.c);
+}
+
+// Oni decision: returns { swap } or { r, c, ... }. Swap rule is deterministic for all sizes.
+async function oniDecide(timeMs, onProgress) {
+  if (allowSwap && dojoBoard.canSwap()) {
+    const first = dojoBoard.history[0];
+    if (openingStrength(dojoBoard.size, first.r, first.c) >= 0.55) return { swap: true };
+  }
+  return oniSearchAsync(dojoBoard.grid, dojoBoard.size, dojoBoard.turn, { timeMs, onProgress });
+}
 let evalLog = []; // { ply, redProb, player, r, c, loss, bestMove, grade, swapped }
+let oniStatusText = '';
 
 function startNewDojoGame() {
   const size = parseInt(document.getElementById('dojo-size').value, 10);
@@ -287,6 +332,8 @@ function startNewDojoGame() {
   allowSwap = document.getElementById('dojo-swap').checked;
   coachEnabled = document.getElementById('dojo-coach').checked;
   dojoBoard = new HexBoard(size);
+  cancelOniSearch();
+  aiToken++;
   aiThinking = false;
   coachThinking = false;
   coachToken++;
@@ -321,6 +368,9 @@ function renderDojo() {
     const humanWon = dojoBoard.winner === humanPlayer;
     statusEl.textContent = humanWon ? '🎉 あなたの勝ちです！' : 'AI の勝ちです（振り返りで敗着を確認しよう）';
     statusEl.className = 'status-pill ' + (humanWon ? 'win' : (dojoBoard.winner === RED ? 'red' : 'blue'));
+  } else if (aiThinking && aiLevel === 'oni' && oniStatusText) {
+    statusEl.textContent = oniStatusText;
+    statusEl.className = 'status-pill';
   } else if (aiThinking) {
     statusEl.textContent = '🤖 AI 思考中…';
     statusEl.className = 'status-pill';
@@ -385,7 +435,7 @@ function renderMoveHistory() {
 }
 
 function rewindToPly(targetPly) {
-  if (aiThinking) return;
+  if (aiThinking) cancelDojoThinking();
   coachToken++;
   coachThinking = false;
   while (dojoBoard.history.length > targetPly) {
@@ -409,11 +459,17 @@ async function handleHumanMove(r, c) {
   dojoHintCell = null;
   const ply = dojoBoard.history.length;
   coachThinking = true;
-  setCoachMessage('', '🎓 コーチが読んでいます…');
+  const oniCoach = aiLevel === 'oni';
+  setCoachMessage('', oniCoach ? '🎓 コーチが深く読んでいます…' : '🎓 コーチが読んでいます…');
   renderDojo();
   await new Promise(res => setTimeout(res, 20));
-  const analysis = await analyzePlayerMoveAsync(before, r, c, humanPlayer, { opponentLevel: aiLevel });
-  if (token !== coachToken) return; // position changed meanwhile (undo / new game)
+  let analysis;
+  if (oniCoach) {
+    analysis = await analyzeWithOni(before, r, c, humanPlayer, token);
+  } else {
+    analysis = await analyzePlayerMoveAsync(before, r, c, humanPlayer, { opponentLevel: aiLevel });
+  }
+  if (token !== coachToken || !analysis) return; // position changed meanwhile (undo / new game)
   coachThinking = false;
 
   evalLog.push({
@@ -435,13 +491,113 @@ async function handleHumanMove(r, c) {
   }
 }
 
+
+// Oni-grade coach hint (same engine as 鬼, via the Worker).
+async function hintWithOni(token) {
+  const player = humanPlayer;
+  const swapAdvice = coachSwapAdvice(dojoBoard, player, allowSwap);
+  const quickWin = coachImmediateWin(dojoBoard, player);
+  if (!quickWin && swapAdvice && swapAdvice.recommended) {
+    return { swap: true, recommended: true, r: null, c: null, reason: swapAdvice.reason, tag: 'swap' };
+  }
+  const res = await oniSearchAsync(dojoBoard.grid, dojoBoard.size, player, {
+    timeMs: ONI_HINT_MS,
+    onProgress: (p) => {
+      if (token !== coachToken) return;
+      setCoachMessage('', '🎓 コーチが深く読んでいます… ' + (p.elapsedMs / 1000).toFixed(1) + 's / 4.5s（' + fmtNum(p.playouts) + '手読み）');
+    },
+  });
+  if (res.cancelled || token !== coachToken) return { cancelled: true };
+  if (res.error || res.r < 0) return getHintAsync(dojoBoard, player, { opponentLevel: 'strong', allowSwap });
+  let h;
+  if (res.reason === 'win') {
+    h = { r: res.r, c: res.c, reason: coordLabel(res.r, res.c) + ' に打つと今すぐ両端がつながって勝利です！', tag: 'win' };
+  } else if (res.reason === 'block' || res.reason === 'lost') {
+    h = { r: res.r, c: res.c, reason: '相手が次の手で勝とうとしています。' + coordLabel(res.r, res.c) + ' は絶対の受けです！', tag: 'urgent' };
+  } else {
+    const d = coachDescribeMove(dojoBoard, player, res.r, res.c);
+    h = { r: res.r, c: res.c, reason: d.reason + '（深く読んだ結果、勝率 約' + Math.round(res.winRate * 100) + '%）', tag: d.tag };
+  }
+  if (swapAdvice && !swapAdvice.recommended) h.reason = swapAdvice.reason + ' ' + h.reason;
+  coachRememberHint(dojoBoard, player, h);
+  return h;
+}
+
+// Oni-grade move analysis: cached hint if followed, otherwise a short oni search in the Worker.
+async function analyzeWithOni(before, r, c, player, token) {
+  const hint = coachCachedHint(before, player);
+  if (hint && hint.r === r && hint.c === c) {
+    return analyzePlayerMoveAsync(before, r, c, player, { opponentLevel: aiLevel, budget: { timeBudgetMs: 1, maxIters: 1 } });
+  }
+  const after = before.clone();
+  after.play(r, c, player);
+  if (after.winner === player || before.winner !== EMPTY) {
+    return analyzePlayerMoveAsync(before, r, c, player, { opponentLevel: aiLevel, budget: { timeBudgetMs: 1, maxIters: 1 } });
+  }
+  const res = await oniSearchAsync(before.grid, before.size, player, { timeMs: ONI_ANALYSIS_MS });
+  if (res.cancelled || token !== coachToken) return null;
+  let best = (res.error || res.r < 0) ? { r, c } : { r: res.r, c: res.c };
+  if (hint && before.isEmpty(hint.r, hint.c)) best = { r: hint.r, c: hint.c };
+  const stats = res.stats || [];
+  const base = await analyzePlayerMoveAsync(before, r, c, player, { opponentLevel: aiLevel, budget: { timeBudgetMs: 1, maxIters: 1 } });
+  if (token !== coachToken) return null;
+  // Re-grade using oni statistics.
+  const sb = stats.find(s => s.r === best.r && s.c === best.c);
+  const sp = stats.find(s => s.r === r && s.c === c);
+  let loss = 0;
+  if (sb && sp) loss = Math.max(0, sb.winRate - sp.winRate);
+  else if (sb && !sp && !(best.r === r && best.c === c)) loss = 0.1;
+  if (best.r === r && best.c === c) loss = 0;
+  base.loss = loss;
+  base.bestMove = best;
+  if (loss < 0.03) {
+    if (base.grade !== 'brilliant') { base.grade = 'good'; base.message = '👍 ' + coordLabel(r, c) + ' は良い一手です（コーチの最善手とほぼ同じ評価）。'; }
+  } else if (loss >= 0.12) {
+    base.grade = 'blunder';
+    base.message = '💦 少しもったいない手です。' + coordLabel(best.r, best.c) + ' の方が勝ちやすくなる手でした。';
+  } else {
+    base.grade = 'inaccuracy';
+    base.message = '🤔 悪くはありませんが、' + coordLabel(best.r, best.c) + ' の方がさらに有力でした。';
+  }
+  return base;
+}
+
 async function triggerAIMove() {
+  const token = ++aiToken;
   aiThinking = true;
+  oniStatusText = aiLevel === 'oni' ? '👹 鬼が思考中… 0.0s / 5.0s（0手読み）' : '';
   renderDojo();
   // Yield one frame so status updates cleanly
   await new Promise(r => setTimeout(r, 30));
-  const mv = await chooseAIMove(dojoBoard, aiLevel, allowSwap);
+  let mv;
+  if (aiLevel === 'oni') {
+    mv = await oniDecide(ONI_MOVE_MS, (p) => {
+      if (token !== aiToken) return;
+      oniStatusText = '👹 鬼が思考中… ' + (p.elapsedMs / 1000).toFixed(1) + 's / 5.0s（' + fmtNum(p.playouts) + '手読み）';
+      const st = document.getElementById('dojo-status');
+      if (aiThinking) st.textContent = oniStatusText;
+    });
+  } else {
+    mv = await chooseAIMove(dojoBoard, aiLevel, allowSwap);
+  }
+  if (token !== aiToken || (mv && mv.cancelled)) return; // cancelled (undo / new game / tab switch)
+  // Worker failure or invalid result: fall back to the strong AI, then to the first empty cell,
+  // so the AI never freezes on its turn.
+  if (!isValidAIMove(mv)) {
+    try {
+      mv = await chooseAIMove(dojoBoard, 'strong', allowSwap);
+    } catch {
+      mv = null;
+    }
+    if (token !== aiToken) return;
+    if (!isValidAIMove(mv)) {
+      const empties = dojoBoard.emptyCells();
+      if (empties.length === 0) { aiThinking = false; renderDojo(); return; }
+      mv = { r: empties[0][0], c: empties[0][1] };
+    }
+  }
   aiThinking = false;
+  oniStatusText = '';
 
   if (mv.swap) {
     dojoBoard.applySwap();
@@ -507,6 +663,14 @@ function showReview() {
 
 // Dojo controls
 document.getElementById('dojo-new').addEventListener('click', startNewDojoGame);
+document.getElementById('dojo-level').addEventListener('change', () => {
+  const wasBusy = cancelDojoThinking();
+  aiLevel = document.getElementById('dojo-level').value;
+  if (wasBusy) setCoachMessage('', 'レベルを変更しました。');
+  renderDojo();
+  // If it is the AI's turn, let the newly selected difficulty take over.
+  resumeAITurnIfNeeded();
+});
 document.getElementById('dojo-coach').addEventListener('change', (e) => {
   coachEnabled = e.target.checked;
   renderDojo();
@@ -525,11 +689,18 @@ document.getElementById('dojo-hint').addEventListener('click', async () => {
   if (aiThinking || coachThinking || dojoBoard.winner !== EMPTY || dojoBoard.turn !== humanPlayer) return;
   const token = ++coachToken;
   coachThinking = true;
-  setCoachMessage('', '🎓 コーチが読んでいます…');
+  const oniCoach = aiLevel === 'oni';
+  setCoachMessage('', oniCoach ? '🎓 コーチが深く読んでいます… 0.0s / 4.5s' : '🎓 コーチが読んでいます…');
   renderDojo();
   await new Promise(res => setTimeout(res, 20));
-  const h = await getHintAsync(dojoBoard, humanPlayer, { opponentLevel: aiLevel, allowSwap });
+  let h;
+  if (oniCoach) {
+    h = await hintWithOni(token);
+  } else {
+    h = await getHintAsync(dojoBoard, humanPlayer, { opponentLevel: aiLevel, allowSwap });
+  }
   if (token !== coachToken) return;
+  if (h && h.cancelled) return;
   coachThinking = false;
   if (h && h.swap) {
     dojoHintCell = null;
@@ -541,7 +712,13 @@ document.getElementById('dojo-hint').addEventListener('click', async () => {
   renderDojo();
 });
 document.getElementById('dojo-undo').addEventListener('click', () => {
-  if (aiThinking || dojoBoard.history.length === 0) return;
+  if (aiThinking) {
+    // Cancel the AI's thinking; the human's last move is still on the board and will be undone below.
+    cancelDojoThinking();
+  } else if (coachThinking) {
+    cancelDojoThinking();
+  }
+  if (dojoBoard.history.length === 0) { renderDojo(); return; }
   coachToken++;
   coachThinking = false;
   // Undo back to human's turn

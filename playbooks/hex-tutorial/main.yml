@@ -16,6 +16,9 @@
       - js/board-svg.js
       - js/chapters.js
       - js/engine.js
+      - js/oni-client.js
+      - js/oni-engine.js
+      - js/oni-worker.js
       - js/puzzles.js
     tag: hex-tutorial
     full_command: >-
