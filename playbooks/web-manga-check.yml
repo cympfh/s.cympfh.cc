@@ -1,0 +1,100 @@
+---
+# web-manga-check (https://github.com/cympfh/web-manga-check, master):
+# Python app that checks web manga updates and serves rss.xml on 8091.
+# Only rss.xml is persisted: single-file bind mount
+#   /home/ubuntu/web-manga-check-data/rss.xml -> /app/rss.xml
+# The data dir lives outside the checkout so git updates never touch it.
+# The image runs as root, so the host file (ubuntu, 0644) is writable.
+# 8091 is published only on loopback + docker0 (nginx reaches it via 172.17.0.1).
+#
+# The shared docker_build role clones with force: no, which fails on the old
+# checkout (branch rss, modified config.cumin). So the checkout is done here
+# with force: yes, and `repo` is not set, so the role only builds.
+- hosts: deploy
+  vars:
+    wmc_repo: https://github.com/cympfh/web-manga-check.git
+    git_version: master
+    tag: web-manga-check
+    wmc_data_dir: /home/ubuntu/web-manga-check-data
+    wmc_rss_file: "{{ wmc_data_dir }}/rss.xml"
+    full_command: >-
+      docker run -d
+        -p 127.0.0.1:8091:8091
+        -p 172.17.0.1:8091:8091
+        --restart=unless-stopped
+        --name={{ tag }}
+        -v {{ wmc_rss_file }}:/app/rss.xml
+        {{ tag }}
+  pre_tasks:
+  - name: check out {{ git_version }} (discard local changes in the checkout)
+    git:
+      repo: "{{ wmc_repo }}"
+      dest: /home/ubuntu/git/{{ tag }}
+      version: "{{ git_version }}"
+      update: yes
+      force: yes
+
+  # Old cumin-era state (ignored resource/db, rss.xml, script/, ...) is
+  # discarded without backup, as approved. Tracked files are untouched.
+  - name: remove untracked and ignored files from the checkout
+    command: git clean -ffdx
+    args:
+      chdir: /home/ubuntu/git/{{ tag }}
+    register: wmc_clean
+    changed_when: wmc_clean.stdout | length > 0
+
+  - name: show checkout
+    command: git log -1 --format=%H
+    args:
+      chdir: /home/ubuntu/git/{{ tag }}
+    register: wmc_head
+    changed_when: false
+
+  - name: data directory
+    file:
+      path: "{{ wmc_data_dir }}"
+      state: directory
+      owner: ubuntu
+      group: ubuntu
+      mode: "0755"
+
+  - name: stat rss.xml
+    stat:
+      path: "{{ wmc_rss_file }}"
+    register: wmc_rss_stat
+
+  - name: refuse if rss.xml exists but is not a regular file
+    fail:
+      msg: "{{ wmc_rss_file }} exists and is not a regular file"
+    when:
+    - wmc_rss_stat.stat.exists
+    - not wmc_rss_stat.stat.isreg
+
+  # Must exist as a file before docker run, otherwise Docker creates a directory.
+  # An existing feed is never overwritten.
+  - name: create empty rss.xml if missing
+    copy:
+      dest: "{{ wmc_rss_file }}"
+      content: ""
+      owner: ubuntu
+      group: ubuntu
+      mode: "0644"
+    when: not wmc_rss_stat.stat.exists
+  roles:
+  - docker_build
+  - docker_deploy
+  post_tasks:
+  - name: wait for /healthz
+    uri:
+      url: http://127.0.0.1:8091/healthz
+      status_code: 200
+    register: wmc_health
+    retries: 12
+    delay: 5
+    until: wmc_health.status == 200
+
+  - name: check /rss is served
+    uri:
+      url: http://127.0.0.1:8091/rss
+      status_code: 200
+      return_content: no
