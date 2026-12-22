@@ -11,7 +11,7 @@ uv sync
 uv run ansible-playbook playbooks/<name>.yml
 ```
 
-vault が必要な playbook（`video.yml`, `eliza.yml`, `scroll.yml`, `mini-hsk5.yml`, `djtube.yml`, `chilingo.yml`, `eliza-room.yml`）は `--ask-vault-pass` か `ANSIBLE_VAULT_PASSWORD_FILE`。
+vault が必要な playbook（`video.yml`, `eliza.yml`, `scroll.yml`, `mini-hsk5.yml`, `djtube.yml`, `chilingo.yml`）は `--ask-vault-pass` か `ANSIBLE_VAULT_PASSWORD_FILE`。
 
 `ansible.cfg` の `hostfile = inventory` は現行 Ansible では `inventory` の旧名。inventory は `inventory/`。SSH は `ForwardAgent=yes`。
 
@@ -65,7 +65,6 @@ nginx (`playbooks/nginx/files/nginx.conf`) が 80 で path を各ポートへ。
 | `eliza.yml` | eliza | `/eliza` | 8096 | cympfh/eliza-agent-server |
 | `mini-hsk5.yml` | mini-hsk5 | `/mini-hsk5/` | 8097 | cympfh/mini-hsk-5 |
 | `djtube.yml` | djtube | `/djtube/` | 8098 | cympfh/djtube |
-| `eliza-room.yml` | eliza-room | `/eliza-room/` | 8099 | cympfh/eliza-room |
 | `scroll.yml` | scroll | なし（バッチ） | — | cympfh/tw-fav-scroll |
 | `nginx/main.yml` | nginx | 80/443 | — | `playbooks/nginx/files/` |
 
@@ -80,7 +79,6 @@ nginx に経路だけあって playbook が無いもの: `/anime` :8087, `/rss` 
 - `video`: `YOUTUBE_API_KEY`（`youtube.api_key` ← vault）。`/home/ubuntu/firefox/cookie.txt` を同パスで `:ro` bind（yt-dlp）
 - `djtube`: `YOUTUBE_API_KEY`（`youtube.api_key` ← vault）。`/app/data` は名前付き volume `djtube-data`。起動はイメージ CMD（8098）
 - `chilingo`: v2（FastAPI + React）。`git_version: main`。`CHILINGO_TOKEN`（`chilingo.token` ← vault）。`XAI_API_KEY`（`chilingo.xai_api_key` ← `vault.mini_hsk5.xai_api_key` と同じキーを参照）。`/data` は名前付き volume `chilingo-data`（uid 1000）。起動はイメージ CMD。フロントは相対パス（vite base `./`）なので、nginx は prefix を外して proxy し、`/chilingo` は相対の 301 で `/chilingo/` へ
-- `eliza-room`: `ELIZA_ROOM_TOKEN`（`eliza_room.token` ← vault、書き込み API 用）。`/data` は名前付き volume `eliza-room-data`（uid 1000）。8099 は loopback + docker0 のみ公開。nginx は 443 側で prefix を外して `172.17.0.1:8099` へ proxy、:80 は https へ redirect。起動はイメージ CMD
 - `scroll`: `~/scroll-out:/out`。`twitter.vimdot.twurl` を参照するが、`vars.yml` から twitter は削除済み。動かすなら vault 参照を戻す
 - `nginx`: `/etc/letsencrypt:/etc/letsencrypt:ro` と `/var/www/certbot:/var/www/certbot:ro`
 
@@ -88,7 +86,7 @@ nginx に経路だけあって playbook が無いもの: `/anime` :8087, `/rss` 
 
 - `vault.yml` は暗号化のまま扱う。decrypt 結果をファイルに残さない。commit しない
 - 秘密は `vars.yml` 経由で `{{ vault.* }}` を参照する。playbook に直書きしない
-- 現行の vault 参照: `vault.youtube.api_key`, `vault.eliza.*`, `vault.mini_hsk5.xai_api_key`（chilingo も参照）, `vault.chilingo.token`, `vault.eliza_room.token`
+- 現行の vault 参照: `vault.youtube.api_key`, `vault.eliza.*`, `vault.mini_hsk5.xai_api_key`（chilingo も参照）, `vault.chilingo.token`
 
 ## サービス追加
 
