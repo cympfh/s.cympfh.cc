@@ -1,0 +1,80 @@
+---
+# x-rss-reader (https://github.com/cympfh/x-rss-reader, main):
+# X-style shared RSS reader, served at https://s.cympfh.cc/x/.
+# SQLite (WAL) lives in /home/ubuntu/x-rss-reader-data -> /app/data.
+# The image runs as root, so the data dir (ubuntu, 0755) is writable.
+#
+# Host port 8093: the app's default 8092 is already used by shields
+# (0.0.0.0:8092). 8093 is published only on loopback + docker0
+# (nginx reaches it via 172.17.0.1).
+#
+# ROOT_PATH=/x: the app then serves /x/ itself (and still /), so nginx
+# forwards /x/ with the prefix kept (proxy_pass without a URI path).
+# X_RSS_ALLOW_PRIVATE_FETCH is never set, so the SSRF guard stays on.
+#
+# Checked out here with force: yes, and `repo` is not set, so the shared
+# docker_build role only builds (same pattern as web-manga-check).
+- hosts: deploy
+  vars:
+    xrr_repo: https://github.com/cympfh/x-rss-reader.git
+    git_version: main
+    tag: x-rss-reader
+    xrr_data_dir: /home/ubuntu/x-rss-reader-data
+    xrr_host_port: 8093
+    full_command: >-
+      docker run -d
+        -p 127.0.0.1:{{ xrr_host_port }}:8092
+        -p 172.17.0.1:{{ xrr_host_port }}:8092
+        --restart=unless-stopped
+        --name={{ tag }}
+        -v {{ xrr_data_dir }}:/app/data
+        --env ROOT_PATH=/x
+        {{ tag }}
+  pre_tasks:
+  - name: check out {{ git_version }}
+    git:
+      repo: "{{ xrr_repo }}"
+      dest: /home/ubuntu/git/{{ tag }}
+      version: "{{ git_version }}"
+      update: yes
+      force: yes
+
+  - name: remove untracked and ignored files from the checkout
+    command: git clean -ffdx
+    args:
+      chdir: /home/ubuntu/git/{{ tag }}
+    register: xrr_clean
+    changed_when: xrr_clean.stdout | length > 0
+
+  - name: show checkout
+    command: git log -1 --format=%H
+    args:
+      chdir: /home/ubuntu/git/{{ tag }}
+    register: xrr_head
+    changed_when: false
+
+  - name: data directory
+    file:
+      path: "{{ xrr_data_dir }}"
+      state: directory
+      owner: ubuntu
+      group: ubuntu
+      mode: "0755"
+  roles:
+  - docker_build
+  - docker_deploy
+  post_tasks:
+  # Unprefixed /healthz always works; with ROOT_PATH=/x, /x/healthz does too.
+  - name: wait for /healthz
+    uri:
+      url: "http://127.0.0.1:{{ xrr_host_port }}/healthz"
+      status_code: 200
+    register: xrr_health
+    retries: 12
+    delay: 5
+    until: xrr_health.status == 200
+
+  - name: check /x/healthz is served
+    uri:
+      url: "http://127.0.0.1:{{ xrr_host_port }}/x/healthz"
+      status_code: 200
